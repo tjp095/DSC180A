@@ -55,7 +55,20 @@ The information lost at a step is therefore never negative.
 
 **Why some raw estimates rise anyway.** Raw estimates go up in 15 of the 45 step × variable cases. A rise is impossible for the true value(according to the DPI), and this is because our MLP works like this: given activations of a specific layer, what is the probability of a correct answer? There is no inherent restriction that that probability must be lower than the previous layer. There's rule on this, so sometimes more 'readable' layers give higher probability predictions, not following DPI.
 
-**The fix: a DPI-tightened bound.** a DPI-tightened bound. If a later layer holds some amount of information, every earlier layer must hold at least that much. So when a later layer scores higher, we give that score to the earlier layers too. Each layer's value is the highest score at that layer or any layer after it, using whichever of the two decoders did better. For example, the decoder finds 2.14 bits of digit information in the raw pixels but 3.00 bits at D-out, so the pixels get 3.00. After this fix the values can only stay the same or drop from layer to layer, so none of the losses below are negative.
+**The fix: measure loss as growing uncertainty (nested conditional entropy).** The information lost at a step is how much the uncertainty about Y grows from one layer to the next:
+
+> information lost = H(Y | next layer) − H(Y | this layer)
+
+H(Y | layer) is the conditional entropy: the uncertainty about Y that is left after looking at the layer, measured as the decoder's held-out cross-entropy in bits. The estimate is built backwards, from the outputs to the pixels. Each layer's decoder can choose from:
+- its own linear and MLP decoders;
+- "run the rest of the network, then use a later layer's decoder" (always a valid way to read this layer, because the later layer is computed from it);
+- any mix of these (weights on a 0.1 grid).
+
+The choice is made on validation images, never on the test images. Because each layer's options include everything its later layers can do, a layer can never come out more uncertain than the layer after it, so the information cannot rise downstream. This follows from how the decoders are defined; nothing is corrected afterwards.
+
+Checked on the data: on the validation images the information rises in 0 of 45 cases. On the test images it rises in 6 cases, by at most 0.004 bits, far below the 0.007–0.03 bits that refitting a decoder moves an estimate, so those are noise and show as 0.00 below.
+
+**Why not plain entropy?** Rounding every layer's activations inside the network and counting how many images share each code also never rises: it's a theorem, because each rounded layer is an exact function of the one before. But with 64 numbers per layer almost every image gets its own code. So every hidden layer looks like it knows everything (3.32 bits of digit, 4.00 bits of rotation), and loss only shows at the outputs. Coarser rounding doesn't help; it just breaks the network (digit accuracy falls to 75%, then 44%). That's why the uncertainty is measured with decoders.
 
 ### Results
 The y axis here is simply:information=uncertainty before looking-uncertainty left after looking. Essentially, higher bits=more information preserved, and vice versa
@@ -63,36 +76,36 @@ Information along each path, from the pixels to each head's output:
 
 ![Information along each path](info-transform-results/figures/information_paths.png)
 
-**Information per layer**, in bits (DPI-tightened). The maxima are 3.32 for digit, 1.00 for parity and 4.00 for rotation. The last column is the linear decoder's digit estimate (usable information).
+**Information per layer**, in bits (nested estimate). The maxima are 3.32 for digit, 1.00 for parity and 4.00 for rotation. The last column is the linear decoder's digit estimate (usable information).
 
 | Layer | Digit | Parity | Rotation | Digit, linear decoder |
 |---|---:|---:|---:|---:|
-| Input | 3.00 | 0.85 | 2.64 | 1.15 |
-| S0 | 3.00 | 0.85 | 2.53 | 2.19 |
-| S1 | 3.00 | 0.85 | 2.47 | 2.62 |
-| S2 | 3.00 | 0.85 | 2.42 | 2.89 |
-| D0 | 3.00 | 0.85 | 2.24 | 2.95 |
-| D1 | 3.00 | 0.85 | 2.00 | 2.98 |
+| Input | 3.00 | 0.85 | 2.79 | 1.15 |
+| S0 | 3.00 | 0.85 | 2.57 | 2.19 |
+| S1 | 3.00 | 0.85 | 2.49 | 2.62 |
+| S2 | 3.00 | 0.85 | 2.44 | 2.89 |
+| D0 | 3.00 | 0.85 | 2.25 | 2.95 |
+| D1 | 3.00 | 0.85 | 2.01 | 2.98 |
 | D2 | 3.00 | 0.85 | 1.61 | 2.99 |
-| D-out | 3.00 | 0.85 | 0.70 | 3.00 |
-| P0 | 2.92 | 0.85 | 2.22 | 2.87 |
-| P1 | 2.88 | 0.85 | 1.98 | 2.83 |
+| D-out | 3.00 | 0.85 | 0.72 | 3.00 |
+| P0 | 2.93 | 0.85 | 2.23 | 2.87 |
+| P1 | 2.88 | 0.85 | 1.99 | 2.83 |
 | P2 | 2.82 | 0.85 | 1.63 | 2.77 |
 | P-out | 1.13 | 0.85 | 0.16 | 1.02 |
-| R0 | 2.18 | 0.52 | 2.34 | 1.00 |
-| R1 | 1.79 | 0.34 | 2.33 | 0.46 |
-| R2 | 1.71 | 0.34 | 2.33 | 0.69 |
+| R0 | 2.19 | 0.52 | 2.36 | 1.00 |
+| R1 | 1.86 | 0.35 | 2.34 | 0.46 |
+| R2 | 1.71 | 0.35 | 2.34 | 0.69 |
 | R-out | 0.04 | 0.00 | 2.19 | 0.01 |
 
-**Information lost at each step**, in bits (DPI-consistent):
+**Information lost at each step**, in bits (nested estimate):
 
 ![Information lost at each step](info-transform-results/figures/steps_information_lost.png)
 
 What the numbers say:
 
-- **The shared trunk loses almost nothing.** Digit and parity are fully kept. Only 0.22 bits of rotation detail are lost (2.64 → 2.42). The trunk's job is making information readable: linear digit information rises from 1.15 to 2.89 bits.
-- **Each head discards what its task doesn't need.** The digit head keeps all 3.00 bits of digit information and sheds 1.73 of the 2.42 bits of rotation information (71%). The rotation head keeps 2.19 of the 2.42 bits of rotation information (90%) and sheds almost all digit information (3.00 → 0.04 bits). Its first step, S2 → R0, loses 0.82 bits of digit information: the largest loss at any step before the readouts.
-- **The readouts lose the most.** Squeezing 32 units into 10, 2 or 1 numbers drops 0.91 bits of rotation (D2 → D-out), 1.69 bits of digit (P2 → P-out) and 1.67 bits of digit (R2 → R-out).
+- **The shared trunk loses almost nothing.** Digit and parity are fully kept. Only 0.35 bits of rotation detail are lost (2.79 → 2.44). The trunk's job is making information readable: linear digit information rises from 1.15 to 2.89 bits.
+- **Each head discards what its task doesn't need.** The digit head keeps all 3.00 bits of digit information and sheds 1.73 of the 2.44 bits of rotation information (71%). The rotation head keeps 2.19 of the 2.44 bits of rotation information (90%) and sheds almost all digit information (3.00 → 0.04 bits). Its first step, S2 → R0, loses 0.81 bits of digit information: the largest loss at any step before the readouts.
+- **The readouts lose the most.** Squeezing 32 units into 10, 2 or 1 numbers drops 0.89 bits of rotation (D2 → D-out), 1.69 bits of digit (P2 → P-out) and 1.67 bits of digit (R2 → R-out).
 - **Why digit tops out at 3.00 bits.** The plateau is 3.00 of a possible 3.32 bits because some rotated digits stay ambiguous. The network's most common errors are 7→2, 9↔4 and 3→2/5.
 
 The three focus steps in detail:
@@ -196,10 +209,10 @@ What the results say:
 
 ![Geometric change vs information loss](info-transform-results/figures/agreement_scatter.png)
 
-Mostly not. Both agree on the biggest events: the three steps with the lowest Procrustes similarity (P2 → P-out, R2 → R-out and S2 → R0) are also the three steps that lose the most information. Beyond those, the rankings don't match: Spearman ρ = 0.16 for 1 − Procrustes and 0.06 for 1 − CKA. They disagree in two ways:
+Mostly not. Both agree on the biggest events: the three steps with the lowest Procrustes similarity (P2 → P-out, R2 → R-out and S2 → R0) are also the three steps that lose the most information. Beyond those, the rankings don't match: Spearman ρ = 0.16 for 1 − Procrustes and 0.05 for 1 − CKA. They disagree in two ways:
 
-- **The shape can change a lot without losing information.** S2 → P0 is the biggest change in CKA (0.52) but loses only 0.28 bits in total. Input → S0 reshapes the cloud a lot (Procrustes 0.69) but loses only 0.11 bits. These steps rearrange information more than they throw it away.
-- **Information can be lost without changing the shape.** R0 → R1 is the most similar step of all (CKA 0.96, Procrustes 0.97), yet it erases 0.39 bits of digit information. The notebook's last cell shows why. R0's top 2 PCs hold 87% of its variance, but a digit decoder on them is at chance (12%). On the other PCs (13% of the variance) it reaches 55%. The leftover digit information sits in small directions, which CKA and Procrustes barely weigh.
+- **The shape can change a lot without losing information.** S2 → P0 is the biggest change in CKA (0.52) but loses only 0.28 bits in total. Input → S0 reshapes the cloud a lot (Procrustes 0.69) but loses only 0.22 bits. These steps rearrange information more than they throw it away.
+- **Information can be lost without changing the shape.** R0 → R1 is the most similar step of all (CKA 0.96, Procrustes 0.97), yet it erases 0.33 bits of digit information. The notebook's last cell shows why. R0's top 2 PCs hold 87% of its variance, but a digit decoder on them is at chance (12%). On the other PCs (13% of the variance) it reaches 55%. The leftover digit information sits in small directions, which CKA and Procrustes barely weigh.
 
 ---
 
@@ -250,18 +263,18 @@ How to read the fits:
 
 **Input → S0: nonlinear feature extraction.**
 - It is the most nonlinear step in the network: a linear map explains 77% of S0 and a rigid map 58%.
-- The number of directions drops from 129 to 33, but almost nothing is lost: 0.11 bits of rotation, with digit and parity kept. Linear digit information rises from 1.15 to 2.19 bits.
+- The number of directions drops from 129 to 33, but almost nothing is lost: 0.22 bits of rotation, with digit and parity kept. Linear digit information rises from 1.15 to 2.19 bits.
 - In words: each S0 unit is a weighted sum of pixels (a template) followed by a threshold. Together they throw away pixel-level detail and re-express the image so that the digit is easier to read and the rotation necklace is a smooth loop. The step reformats information; it doesn't create any.
 
 **S2 → D0: an uneven projection that starts to forget rotation.**
 - A linear map explains 90% of the step but a rigid one only 64%: it is mostly linear, but stretches some directions much more than others.
 - It is one of the biggest shape changes (CKA 0.61) and cuts the directions from 26 to 16.
-- It keeps all digit and parity information and drops 0.18 bits of rotation. The later digit-head steps drop 0.24, 0.39 and 0.91 bits more.
+- It keeps all digit and parity information and drops 0.19 bits of rotation. The later digit-head steps drop 0.24, 0.41 and 0.89 bits more.
 - In words: stretch the directions that separate digits and squash the rotation necklace. This is the start of a *quotient map*, which sends a glyph and all its rotated copies to the same point. That is why the necklaces end up crumpled inside digit blobs.
 
 **S2 → R0: a flattening projection onto an angle plane that forgets the digit.**
 - It is highly linear (linear R² 0.96) but the least rigid of all 15 steps (0.43). It is close to one linear projection that keeps about 3 directions.
-- It drops 0.82 bits of digit and 0.34 bits of parity information but only 0.09 bits of rotation.
+- It drops 0.81 bits of digit and 0.33 bits of parity information but only 0.08 bits of rotation.
 - In words: project onto a plane where the angle is laid out the same way for every digit, so a 2 and a 7 at the same angle land in the same place, and stretch the necklace open at 180°. The next steps turn the plane into one number:
   - R0 → R1 is nearly rigid (rigid R² 0.94).
   - R1 → R2 spreads the arc into more directions (2 → 5).
@@ -272,19 +285,19 @@ Note: S2 → P0 is a mostly linear, very uneven stretch that pulls the digits ap
 
 | Step | What the step does | Key evidence |
 |---|---|---|
-| Input → S0 | Nonlinear feature extraction: thresholded templates replace raw pixels and the digit becomes easier to read | linear R² 0.77 (the most nonlinear step); dims 129 → 33; linear digit information 1.15 → 2.19 bits; rotation loss 0.11 bits |
-| S0 → S1 | Near-rigid recoding | rigid R² 0.71, linear 0.84; CKA 0.84; dims 33 → 30; rotation loss 0.06 bits |
+| Input → S0 | Nonlinear feature extraction: thresholded templates replace raw pixels and the digit becomes easier to read | linear R² 0.77 (the most nonlinear step); dims 129 → 33; linear digit information 1.15 → 2.19 bits; rotation loss 0.22 bits |
+| S0 → S1 | Near-rigid recoding | rigid R² 0.71, linear 0.84; CKA 0.84; dims 33 → 30; rotation loss 0.07 bits |
 | S1 → S2 | Same as S0 → S1, slightly more linear | rigid R² 0.75, linear 0.87; CKA 0.88; dims 30 → 26; rotation loss 0.05 bits |
-| S2 → D0 | Uneven projection onto digit directions; the rotation necklace starts to collapse | rigid R² 0.64, linear 0.90; CKA 0.61; dims 26 → 16; rotation loss 0.18 bits |
+| S2 → D0 | Uneven projection onto digit directions; the rotation necklace starts to collapse | rigid R² 0.64, linear 0.90; CKA 0.61; dims 26 → 16; rotation loss 0.19 bits |
 | D0 → D1 | Further squashing of rotation | rigid R² 0.72, linear 0.89; dims 16 → 14; rotation loss 0.24 bits |
-| D1 → D2 | Further squashing of rotation | rigid R² 0.79, linear 0.93; dims 14 → 11; rotation loss 0.39 bits |
-| D2 → D-out | Linear readout onto 10 digit scores | linear R² 1.00; dims 11 → 6; rotation loss 0.91 bits |
-| S2 → P0 | Like S2 → D0: projection onto digit directions and collapse of rotation | rigid R² 0.57, linear 0.88; CKA 0.52 (the biggest CKA change); dims 26 → 16; rotation loss 0.20 bits |
-| P0 → P1 | Squashes rotation; digits of the same parity start to merge | digit loss 0.04 bits while parity is kept; rotation loss 0.25 bits |
-| P1 → P2 | Continues the same | digit loss 0.06 bits; rotation loss 0.34 bits |
+| D1 → D2 | Further squashing of rotation | rigid R² 0.79, linear 0.93; dims 14 → 11; rotation loss 0.41 bits |
+| D2 → D-out | Linear readout onto 10 digit scores | linear R² 1.00; dims 11 → 6; rotation loss 0.89 bits |
+| S2 → P0 | Like S2 → D0: projection onto digit directions and collapse of rotation | rigid R² 0.57, linear 0.88; CKA 0.52 (the biggest CKA change); dims 26 → 16; rotation loss 0.21 bits |
+| P0 → P1 | Squashes rotation; digits of the same parity start to merge | digit loss 0.05 bits while parity is kept; rotation loss 0.25 bits |
+| P1 → P2 | Continues the same | digit loss 0.07 bits; rotation loss 0.35 bits |
 | P2 → P-out | Linear readout onto 2 parity scores; merges digits of the same parity | linear R² 1.00; Procrustes 0.60; digit loss 1.69 bits; parity kept |
-| S2 → R0 | Low-rank linear projection onto an angle plane shared by all digits; stretches the necklace open at 180° | linear R² 0.96 vs rigid 0.43; dims 26 → 3; digit loss 0.82 bits |
-| R0 → R1 | Near-rigid change of coordinates that erases the leftover digit information | rigid R² 0.94, linear 0.99; CKA 0.96; digit loss 0.39 bits |
+| S2 → R0 | Low-rank linear projection onto an angle plane shared by all digits; stretches the necklace open at 180° | linear R² 0.96 vs rigid 0.43; dims 26 → 3; digit loss 0.81 bits |
+| R0 → R1 | Near-rigid change of coordinates that erases the leftover digit information | rigid R² 0.94, linear 0.99; CKA 0.96; digit loss 0.33 bits |
 | R1 → R2 | Spreads the arc back into more directions; rotation fully kept | dims 2 → 5; linear R² 0.97; rotation loss 0.00 bits |
 | R2 → R-out | Linear projection of the arc onto one number from about −180° to +180° | linear R² 1.00; digit loss 1.67 bits; 2.19 bits of rotation kept |
 
@@ -300,8 +313,55 @@ In the parity head, parity information stays constant while digit information fa
 |---|---|
 | `layer-information-and-transformations.ipynb` | All code and outputs |
 | `info-transform-results/mi_per_layer.csv` | Information estimates per layer, variable and decoder, with 95% intervals |
-| `info-transform-results/mi_per_pair.csv` | Information change and DPI-consistent loss per step |
+| `info-transform-results/mi_nested_per_layer.csv` | Nested conditional-entropy estimate per layer and variable, with 95% intervals and the decoder mix chosen |
+| `info-transform-results/mi_per_pair.csv` | Information change and nested-estimate loss per step |
 | `info-transform-results/geometry_per_layer.csv` | PCA dimensions, top-2 PC share and 2-D VAE fit per layer |
 | `info-transform-results/geometry_per_pair.csv` | CKA, Procrustes similarity and change in PCA dimensions per step |
 | `info-transform-results/function_per_pair.csv` | Rigid (Procrustes) and linear fits per step |
 | `info-transform-results/figures/` | The figures in this README. The three in Part 2 are saved by the notebook. `probability_to_bits.png`, `information_paths.png` and the three `steps_*.png` diagrams were drawn separately from the saved CSVs, and `network_layers.png` by hand. |
+
+---
+
+## 4. Relating population representations to tuning
+
+The cells reuse Lyn's `tuning_stats` function, copied unchanged, so "tuning" means exactly what it means in her Tasks 1–3. They also use your notebook's held-out images. I measure how strongly a unit is tuned as **η²**: the share of the unit's variance that its tuning curve explains. It's calculated from Lyn's ANOVA F, and unlike F it can be compared between digit and angle.
+
+**1. Tuning catalogue (cell 25).** A unit counts as tuned if η² ≥ 0.3.
+
+| Layer | Digit-tuned units | Angle-tuned units | Population info (bits) |
+|---|---|---|---|
+| S2 | 8 of 64 | 29 of 64 | 3.00 digit, 2.44 rotation |
+| D2 | 32 of 32 | 0 | 3.00 digit, 1.61 rotation |
+| R0 | 0 | 32 of 32 | 2.19 digit, 2.36 rotation |
+
+No unit anywhere is tuned to both. The mismatches are the interesting part. S2 holds the full 3.00 bits of digit information even though only 8 units are visibly digit-tuned. R0 still holds 2.19 bits of digit information with zero digit-tuned units. So some information never shows up in single-unit tuning curves.
+
+![Each unit's digit and angle tuning in the focus layers](info-transform-results/figures/tuning_units_focus_layers.png)
+
+**2. Tuning explains about 75–80% of the population's shape (cell 27).** I replaced every unit's response with its tuning-curve value and compared that "tuning-only" population with the real one using CKA:
+
+| Layer | Digit + angle tuning | Driven by |
+|---|---|---|
+| Input | 0.46 | — |
+| S2 | 0.76 | angle (0.65 vs 0.28 for digit) |
+| D and P heads | 0.75–0.83 | digit |
+| R head | ~0.77 | angle |
+
+The rest (about 20–25%) is handwriting style, which neither tuning curve describes. This matches the VAE maps from Part 2: the trunk is organised by angle, the digit head clusters by digit, and the rotation head is organised by angle.
+
+![How much of each layer's population geometry its tuning curves reproduce](info-transform-results/figures/tuning_explains_population.png)
+
+**3. Single units explain the necklace shapes (cell 28).** This is the strongest link:
+- **S2 is a ring.** Its PC1 and PC2 follow angle like sine and cosine, and its units' preferred angles are spread around the whole circle.
+- **D0 crushes the loop.** Its top PCs follow the digit and are flat across angle, and only 5 of its 32 units are still angle-tuned.
+- **R0 is cut at 180°.** Its units split into two groups, preferring about 130° and about 250°, on either side of 180°. For 25 of its 32 units (78%) the tuning curve changes most steeply within 30° of 180°, against 21% expected by chance. In R1 it's 91%. So the population's cut at 180° is built from single units whose responses jump at 180°.
+
+![Tuning curves of the top PCs and the units' preferred angles in S2, D0 and R0](info-transform-results/figures/tuning_pca_axes.png)
+
+**4. Distributed versus concentrated (cell 29).** This counts how many of the most-tuned units a decoder needs to reach 90% of the information:
+- **Digit:** D2 needs 8 units, but S2 needs 32. In the trunk the digit is spread across many weakly tuned units; in the digit head it's carried by dedicated digit units.
+- **Rotation:** R0 needs 8 units and S2 needs 16, so rotation is fairly compact in both.
+
+![Information decoded from the k most-tuned units](info-transform-results/figures/tuning_topk_decoding.png)
+
+**Overall:** the population's shape follows its units' tuning. When most units are tuned to something, the population's main axes and shape are organised by it. Information that tuning curves don't show, like the digit in the trunk or the leftover digit in R0, is spread thinly across many units and small directions. That fits the R0 finding from Part 2.
